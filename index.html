@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>圣诞粒子树</title>
+  <link rel="stylesheet" href="tree.css">
+</head>
+<body>
+  <main class="scene">
+    <header>
+      <p class="greeting" lang="en">Merry Christmas</p>
+      <h1>圣诞粒子树</h1>
+      <p id="tree-help">拖动树身，唤起飘雪 · 点击猫咪看大图 · 点击树顶星释放星光</p>
+    </header>
+    <section class="stage" id="stage" tabindex="0" aria-label="圣诞粒子树，可用左右方向键旋转" aria-describedby="tree-help">
+      <canvas id="sky" aria-hidden="true"></canvas>
+      <div id="ornaments"></div>
+      <button class="star" id="star" type="button" aria-label="释放星光" data-testid="star">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M32 2 38 24 57 15 44 31 62 32 43 38 48 55 35 44 32 62 27 44 14 55 20 37 2 32 20 27 11 13 26 23Z"/>
+        </svg>
+      </button>
+    </section>
+  </main>
+  <dialog class="viewer" id="viewer" aria-labelledby="viewer-title">
+    <button class="close" type="button" id="viewer-close" aria-label="关闭">×</button>
+    <div class="card">
+      <img id="viewer-img" alt="">
+      <h2 id="viewer-title"></h2>
+      <p id="viewer-line"></p>
+    </div>
+  </dialog>
+<script type="module">
+// 猫咪 PNG 由 eleven/cutout.swift 从原始照片提取，场景复用现有透明素材。
+const CATS = [
+  { id: "peek", src: "assets/cutouts/01-peek.png", level: 0.13, angle: -0.40, width: 0.115, title: "探头", line: "从桌沿低下头，看你在干什么。" },
+  { id: "stare", src: "assets/cutouts/03-stare.png", level: 0.29, angle: 2.45, width: 0.135, title: "盯梢", line: "写代码的时候，就这么看着。" },
+  { id: "sock", src: "assets/cutouts/02-sock.png", level: 0.25, angle: 0.74, width: 0.12, title: "袜子", line: "尾巴钻进了一只节日袜。" },
+  { id: "held", src: "assets/cutouts/04-held.png", level: 0.42, angle: -2.69, width: 0.14, title: "托脸", line: "被捧起来，眼神有点不服。" },
+  { id: "nap", src: "assets/cutouts/05-nap.png", level: 0.49, angle: 1.88, width: 0.145, title: "午睡", line: "靠着电脑，睡过去了。" },
+  { id: "box", src: "assets/cutouts/06-box.png", level: 0.46, angle: -0.97, width: 0.21, title: "花箱", line: "趴在蓝白花箱上，出门逛一圈。" },
+  { id: "paws", src: "assets/cutouts/07-paws.png", level: 0.62, angle: 0.17, width: 0.15, title: "肉垫", line: "两只爪子搁在木桌上。" },
+  { id: "wide", src: "assets/cutouts/08-wide.png", level: 0.61, angle: 3.03, width: 0.135, title: "大眼", line: "凑到镜头前面，眼睛睁得圆圆的。" },
+  { id: "lap", src: "assets/cutouts/09-lap.png", level: 0.74, angle: 1.31, width: 0.2, title: "膝上", line: "坐过来，让人摸摸头。" },
+  { id: "side", src: "assets/cutouts/10-side.png", level: 0.73, angle: -1.54, width: 0.23, title: "侧卧", line: "牵着绳子，看路边的花。" },
+  { id: "scroll", src: "assets/cutouts/11-scroll.png", level: 0.77, angle: -2.11, width: 0.14, title: "字", line: "道阻且长，行则将至。" }
+];
+
+const TAU = Math.PI * 2;
+const SETTINGS = {
+  particleCount: 3500,
+  dragThreshold: 5,
+  radiansPerPixel: 0.009,
+  maxAngularSpeed: 7,
+  maxSwing: 0.115,
+  effectLimit: 180,
+  keyboardStep: Math.PI / 5,
+  snowFadeIn: 9,
+  snowFadeOut: 0.85
+};
+const PARTICLE_COLORS = ["#203d79", "#356cbb", "#4c9ced", "#70caff", "#c4ecff", "#edfaff"];
+
+const stage = document.getElementById("stage");
+const canvas = document.getElementById("sky");
+const context = canvas.getContext("2d");
+if (!context) throw new Error("[TREE_CANVAS_UNAVAILABLE] 无法初始化粒子画布");
+
+const star = document.getElementById("star");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const randomBetween = (min, max) => min + Math.random() * (max - min);
+const branchRadius = (level) => (0.035 + 0.965 * level) * (0.82 + 0.18 * (level * 7 % 1));
+
+const particles = Array.from({ length: SETTINGS.particleCount }, (_, index) => {
+  const level = Math.pow(Math.random(), 0.63);
+  const angle = randomBetween(0, TAU);
+  const radius = branchRadius(level) * randomBetween(0.32, 1.13);
+  return { level, angle, radius, size: randomBetween(0.55, 1.85), color: index % 4 };
+});
+const ribbonCount = 360;
+const ribbon = Array.from({ length: ribbonCount }, (_, index) => {
+  const level = index / (ribbonCount - 1);
+  return { level, angle: level * TAU * 5.15, radius: (0.04 + level * 0.96) * 1.015 };
+});
+const distantStars = Array.from({ length: 54 }, () => ({
+  x: Math.random(), y: Math.random(), brightness: randomBetween(0.12, 0.4)
+}));
+const snow = Array.from({ length: 95 }, () => ({
+  x: Math.random(), y: Math.random(), speed: randomBetween(0.018, 0.075), size: randomBetween(0.55, 1.6)
+}));
+const sparks = [];
+let rippleAge = null;
+let rotation = 0;
+let angularSpeed = 0;
+let turnTarget = null;
+let drag = null;
+let dragFlash = 0;
+let snowIntensity = 0;
+let previousRotation = 0;
+let layout;
+
+function measureStage() {
+  const width = stage.clientWidth;
+  const height = stage.clientHeight;
+  const dpr = Math.min(devicePixelRatio, 2);
+  const treeHeight = Math.min(height * 0.77, width * 1.02);
+  layout = {
+    width,
+    height,
+    center: width / 2,
+    top: (height - treeHeight * 1.14) * 0.51 + treeHeight * 0.11,
+    heightOfTree: treeHeight,
+    radius: Math.min(width * 0.38, treeHeight * 0.5)
+  };
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  context.setTransform(dpr, 0, 0, dpr, 0, 0);
+  star.style.left = layout.center + "px";
+  star.style.top = (layout.top - treeHeight * 0.055) + "px";
+}
+
+function project(level, angle, radius) {
+  const depth = Math.cos(angle) * radius;
+  const scale = 1 / (1 - depth * 0.19);
+  return {
+    x: layout.center + Math.sin(angle) * radius * layout.radius * scale,
+    y: layout.top + level * layout.heightOfTree + depth * layout.radius * 0.17,
+    depth,
+    scale
+  };
+}
+
+function drawAtmosphere(delta, motionDelta) {
+  context.clearRect(0, 0, layout.width, layout.height);
+  const {center, top, radius, heightOfTree} = layout;
+  const ground = top + heightOfTree * 1.07;
+  context.save();
+  context.translate(center, ground);
+  context.scale(radius * 1.2, heightOfTree * 0.073);
+  const glow = context.createRadialGradient(0, 0, 0, 0, 0, 1);
+  glow.addColorStop(0, "#447df75c");
+  glow.addColorStop(1, "#447df700");
+  context.fillStyle = glow;
+  context.fillRect(-1, -1, 2, 2);
+  context.restore();
+
+  context.fillStyle = "#c2ddff";
+  for (const point of distantStars) {
+    context.globalAlpha = point.brightness;
+    context.fillRect(point.x * layout.width, point.y * layout.height, 1, 1);
+  }
+
+  const speed = Math.abs(rotation - previousRotation) / Math.max(delta, 1 / 120);
+  const target = speed > 0.06 ? clamp(speed / 4, 0.45, 1) : 0;
+  const response = target > snowIntensity ? SETTINGS.snowFadeIn : SETTINGS.snowFadeOut;
+  snowIntensity += (target - snowIntensity) * (1 - Math.exp(-delta * response));
+  previousRotation = rotation;
+  if (snowIntensity < 0.01) {
+    context.globalAlpha = 1;
+    return;
+  }
+  for (const flake of snow) {
+    flake.y = (flake.y + motionDelta * flake.speed) % 1;
+    const drift = Math.sin(flake.y * TAU + flake.x * 17) * 12;
+    context.globalAlpha = snowIntensity * (0.21 + flake.size * 0.41);
+    context.beginPath();
+    context.arc(flake.x * layout.width + drift, flake.y * layout.height, flake.size, 0, TAU);
+    context.fill();
+  }
+  context.globalAlpha = 1;
+}
+
+function drawTree(time) {
+  const sizeScale = clamp(layout.radius / 190, 0.6, 1.15);
+  const waveLevel = rippleAge === null ? -1 : rippleAge / 1.15;
+  for (const particle of particles) {
+    const { x, y, depth, scale } = project(particle.level, particle.angle + rotation, particle.radius);
+    const wave = Math.abs(particle.level - waveLevel) < 0.055;
+    context.fillStyle = PARTICLE_COLORS[wave ? 4 : particle.color];
+    context.globalAlpha = depth > 0 ? 0.86 : 0.36;
+    const size = particle.size * sizeScale * scale * (wave ? 1.65 : 1);
+    context.fillRect(x, y, size, size);
+  }
+
+  context.fillStyle = PARTICLE_COLORS[3];
+  context.globalAlpha = 0.6;
+  const foot = layout.top + layout.heightOfTree;
+  for (let index = 0; index < 84; index++) {
+    const x = layout.center + Math.sin(index * 2.4) * layout.radius * 0.062;
+    const y = foot - layout.heightOfTree * 0.026 + layout.heightOfTree * 0.099 * (index / 83);
+    context.fillRect(x, y, 1.5 * sizeScale, 1.5 * sizeScale);
+  }
+
+  for (const [index, point] of ribbon.entries()) {
+    const { x, y, depth, scale } = project(point.level, rotation + point.angle, point.radius);
+    const twinkle = (1 + Math.sin(index * 0.87 - time * 3.1)) / 2;
+    context.globalAlpha = (depth > 0 ? 1 : 0.28) * (0.48 + 0.52 * twinkle);
+    context.fillStyle = PARTICLE_COLORS[index % 5 === 0 ? 5 : 4];
+    const size = (1 + twinkle * 1.65) * scale * sizeScale;
+    context.beginPath();
+    context.arc(x, y, size, 0, TAU);
+    context.fill();
+  }
+  context.globalAlpha = 1;
+}
+
+function releaseSparks(x, y, isBurst) {
+  const count = reducedMotion.matches ? 12 : isBurst ? 68 : 9;
+  for (let index = 0; index < count; index++) {
+    const angle = randomBetween(0, TAU);
+    const speed = randomBetween(18, isBurst ? 235 : 72);
+    sparks.push({
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 30,
+      age: 0, life: randomBetween(0.38, isBurst ? 1.35 : 0.75),
+      size: randomBetween(0.8, 2.4), isBurst
+    });
+  }
+  if (sparks.length > SETTINGS.effectLimit) sparks.splice(0, sparks.length - SETTINGS.effectLimit);
+}
+
+function drawSparks(delta) {
+  for (let index = sparks.length - 1; index >= 0; index--) {
+    const spark = sparks[index];
+    spark.age += delta;
+    if (spark.age >= spark.life) {
+      sparks.splice(index, 1);
+      continue;
+    }
+    const positionAge = reducedMotion.matches ? 0.25 : spark.age;
+    const x = spark.x + spark.vx * positionAge;
+    const y = spark.y + spark.vy * positionAge + 105 * positionAge ** 2;
+    context.globalAlpha = 1 - spark.age / spark.life;
+    context.fillStyle = spark.isBurst ? "#ffebb1" : PARTICLE_COLORS[4];
+    context.beginPath();
+    context.arc(x, y, spark.size, 0, TAU);
+    context.fill();
+  }
+  context.globalAlpha = 1;
+}
+
+const viewer = document.getElementById("viewer");
+const viewerImage = document.getElementById("viewer-img");
+const viewerTitle = document.getElementById("viewer-title");
+const viewerLine = document.getElementById("viewer-line");
+
+function openViewer(cat) {
+  viewerImage.src = cat.src;
+  viewerImage.alt = cat.title;
+  viewerTitle.textContent = cat.title;
+  viewerLine.textContent = cat.line;
+  viewer.showModal();
+  pluck(740);
+}
+
+document.getElementById("viewer-close").addEventListener("click", () => viewer.close());
+viewer.addEventListener("click", (event) => {
+  if (event.target === viewer) viewer.close();
+});
+
+const ornaments = document.getElementById("ornaments");
+const cats = CATS.map((cat, index) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ornament";
+  button.dataset.testid = "cat-" + cat.id;
+  button.setAttribute("aria-label", "查看猫咪 · " + cat.title);
+  const pin = document.createElement("span");
+  pin.className = "pin";
+  const hanger = document.createElement("span");
+  hanger.className = "hanger";
+  const image = document.createElement("img");
+  image.alt = "";
+  image.draggable = false;
+  image.src = cat.src;
+  hanger.append(image);
+  button.append(pin, hanger);
+  button.addEventListener("click", () => openViewer(cat));
+  ornaments.append(button);
+  return { ...cat, button, hanger, index, swing: 0, velocity: 0 };
+});
+
+function placeOrnaments(delta) {
+  for (const cat of cats) {
+    const angle = rotation + cat.angle;
+    const radius = (0.04 + cat.level * 0.96) * 1.025;
+    const { x, y, depth, scale } = project(cat.level, angle, radius);
+    const drive = reducedMotion.matches ? 0 : -clamp(angularSpeed, -5, 5) * Math.cos(angle) * 1.1;
+    const stiffness = 52 + cat.index % 4 * 8;
+    cat.velocity += (drive - cat.swing * stiffness - cat.velocity * 5.5) * delta;
+    cat.swing = clamp(cat.swing + cat.velocity * delta, -SETTINGS.maxSwing, SETTINGS.maxSwing);
+    const opacity = clamp((Math.cos(angle) + 0.34) / 0.52, 0, 1);
+    cat.button.style.opacity = String(opacity);
+    cat.button.style.zIndex = String(Math.round((1 + depth) * 100));
+    cat.button.style.width = layout.radius * 2 * cat.width + "px";
+    cat.button.style.transform = `translate(${x}px, ${y}px) translateX(-50%) scale(${scale})`;
+    cat.hanger.style.transform = `rotate(${reducedMotion.matches ? 0 : cat.swing}rad)`;
+    const isHidden = opacity < 0.18;
+    cat.button.inert = isHidden;
+    cat.button.style.visibility = isHidden ? "hidden" : "visible";
+  }
+}
+
+let audioContext;
+function pluck(frequency) {
+  if (!window.AudioContext) return;
+  audioContext ??= new AudioContext();
+  const time = audioContext.currentTime;
+  const oscillator = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+  oscillator.type = "triangle";
+  oscillator.frequency.setValueAtTime(frequency, time);
+  gain.gain.setValueAtTime(0.05, time);
+  gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.3);
+  oscillator.connect(gain).connect(audioContext.destination);
+  oscillator.addEventListener("ended", () => { oscillator.disconnect(); gain.disconnect(); }, { once: true });
+  oscillator.start(time);
+  oscillator.stop(time + 0.31);
+}
+
+star.addEventListener("click", () => {
+  rippleAge = 0;
+  releaseSparks(layout.center, layout.top, true);
+  if (!reducedMotion.matches) {
+    star.animate([{ scale: 1 }, { scale: 1.27 }, { scale: 1 }], { duration: 480 });
+  }
+  pluck(880);
+});
+
+let suppressClick = false;
+stage.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0) return;
+  suppressClick = false;
+  if (event.target.closest(".star")) return;
+  turnTarget = null;
+  angularSpeed = 0;
+  drag = {
+    id: event.pointerId, startX: event.clientX, lastX: event.clientX,
+    lastTime: event.timeStamp, hasMoved: false
+  };
+  // Capture on the original target so taps still activate the native cat button.
+  event.target.setPointerCapture(event.pointerId);
+});
+stage.addEventListener("pointermove", (event) => {
+  if (!drag || drag.id !== event.pointerId) return;
+  if (!drag.hasMoved && Math.abs(event.clientX - drag.startX) < SETTINGS.dragThreshold) return;
+
+  if (!drag.hasMoved) {
+    drag.hasMoved = true;
+    stage.setPointerCapture(event.pointerId);
+    stage.classList.add("is-dragging");
+  }
+  const movement = (event.clientX - drag.lastX) * SETTINGS.radiansPerPixel;
+  const elapsed = Math.max(12, event.timeStamp - drag.lastTime) / 1000;
+  rotation += movement;
+  angularSpeed = clamp(movement / elapsed, -SETTINGS.maxAngularSpeed, SETTINGS.maxAngularSpeed);
+  drag.lastX = event.clientX;
+  drag.lastTime = event.timeStamp;
+  if (dragFlash === 0 && Math.abs(angularSpeed) > 1.5 && !reducedMotion.matches) {
+    const bounds = stage.getBoundingClientRect();
+    releaseSparks(event.clientX - bounds.left, event.clientY - bounds.top, false);
+    dragFlash = 0.07;
+  }
+});
+
+function finishDrag(event) {
+  if (!drag || drag.id !== event.pointerId) return;
+  suppressClick = drag.hasMoved;
+  if (event.type !== "pointerup" || event.timeStamp - drag.lastTime > 95) angularSpeed = 0;
+  drag = null;
+  stage.classList.remove("is-dragging");
+}
+stage.addEventListener("pointerup", finishDrag);
+stage.addEventListener("pointercancel", finishDrag);
+stage.addEventListener("lostpointercapture", (event) => {
+  if (event.target === stage || !drag?.hasMoved) finishDrag(event);
+});
+stage.addEventListener("click", (event) => {
+  if (!suppressClick || event.detail === 0) return;
+  suppressClick = false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+stage.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  if (event.target !== stage) stage.focus({ preventScroll: true });
+  const direction = event.key === "ArrowRight" ? 1 : -1;
+  turnTarget = (turnTarget ?? rotation) + direction * SETTINGS.keyboardStep;
+});
+
+function advanceRotation(delta) {
+  if (drag) {
+    angularSpeed *= Math.exp(-delta * 10);
+    return;
+  }
+  if (turnTarget !== null) {
+    const distance = turnTarget - rotation;
+    if (reducedMotion.matches || Math.abs(distance) < 0.002) {
+      rotation = turnTarget;
+      turnTarget = null;
+      angularSpeed = 0;
+      return;
+    }
+    angularSpeed = distance * 10;
+    rotation += distance * (1 - Math.exp(-delta * 10));
+    return;
+  }
+  if (reducedMotion.matches) angularSpeed = 0;
+  angularSpeed *= Math.exp(-delta * 4.6);
+  rotation += angularSpeed * delta;
+}
+
+let previousFrame = performance.now();
+let twinkleTime = 0;
+function frame(time) {
+  const delta = clamp((time - previousFrame) / 1000, 0, 1 / 30);
+  previousFrame = time;
+  dragFlash = Math.max(0, dragFlash - delta);
+  if (rippleAge !== null) {
+    rippleAge += delta;
+    if (rippleAge > 1.22) rippleAge = null;
+  }
+  const motionDelta = reducedMotion.matches ? 0 : delta;
+  twinkleTime += motionDelta;
+  advanceRotation(delta);
+  drawAtmosphere(delta, motionDelta);
+  drawTree(twinkleTime);
+  drawSparks(delta);
+  placeOrnaments(delta);
+  requestAnimationFrame(frame);
+}
+
+new ResizeObserver(measureStage).observe(stage);
+measureStage();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
